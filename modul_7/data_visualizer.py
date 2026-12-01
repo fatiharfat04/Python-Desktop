@@ -1,13 +1,11 @@
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog, messagebox
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-import numpy as np
-
-import pandas as pd
-from tkinter import filedialog
+import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-from datetime import datetime, timedelta
+import numpy as np
+import pandas as pd
 import threading
 import time
 
@@ -16,22 +14,48 @@ class DataVisualizer:
     def __init__(self, root):
         self.root = root
         self.root.title("Data Visualizer - Aplikasi Visualisasi Data")
-        self.root.geometry("1050x780")
+        self.root.geometry("1100x780")
         self.root.configure(bg="white")
 
+        # Setup status bar lebih dulu agar tidak terdorong keluar layar oleh main_frame
+        self.setup_status_bar()
         self.setup_ui()
-        self.setup_controls()  # Buat variabel & kontrol dulu
+        self.setup_controls()
         self.setup_data_controls()
-        self.setup_plot()      # Baru siapkan canvas & gambar plot pertama
+        self.setup_export_controls()
+        self.setup_interactive_features()
+        self.setup_theme_controls()
+        self.setup_plot()
 
     def setup_ui(self):
         main_frame = tk.Frame(self.root, bg="white")
         main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        # Frame untuk kontrol (kiri)
-        self.control_frame = tk.Frame(main_frame, bg="lightblue", width=260)
-        self.control_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
-        self.control_frame.pack_propagate(False)
+        # Container kiri untuk kontrol + scrollbar agar tidak terpotong
+        left_container = tk.Frame(main_frame, bg="lightblue", width=275)
+        left_container.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left_container.pack_propagate(False)
+
+        ctrl_canvas = tk.Canvas(left_container, bg="lightblue", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(left_container, orient="vertical", command=ctrl_canvas.yview)
+        self.control_frame = tk.Frame(ctrl_canvas, bg="lightblue")
+
+        self.control_frame.bind(
+            "<Configure>",
+            lambda e: ctrl_canvas.configure(scrollregion=ctrl_canvas.bbox("all"))
+        )
+
+        ctrl_canvas.create_window((0, 0), window=self.control_frame, anchor="nw", width=255)
+        ctrl_canvas.configure(yscrollcommand=scrollbar.set)
+
+        ctrl_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Dukungan scroll dengan mouse wheel pada sidebar
+        ctrl_canvas.bind_all(
+            "<MouseWheel>",
+            lambda e: ctrl_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+        )
 
         # Frame untuk plot (kanan)
         self.plot_frame = tk.Frame(main_frame, bg="white")
@@ -123,7 +147,7 @@ class DataVisualizer:
             state="readonly", width=22
         )
         color_combo.pack(pady=2)
-        color_combo.bind("<<ComboboxSelected>>", self.on_style_change)
+        color_combo.bind("<<ComboboxSelected>>", self.on_line_style_change)
 
         # Pemilihan line style
         tk.Label(
@@ -136,7 +160,7 @@ class DataVisualizer:
             values=["-", "--", "-.", ":", "o-", "s-", "^-"], state="readonly", width=22
         )
         style_combo.pack(pady=2)
-        style_combo.bind("<<ComboboxSelected>>", self.on_style_change)
+        style_combo.bind("<<ComboboxSelected>>", self.on_line_style_change)
 
         # Line width
         tk.Label(
@@ -147,37 +171,42 @@ class DataVisualizer:
         tk.Scale(
             self.control_frame, from_=0.5, to=5.0, resolution=0.5,
             orient=tk.HORIZONTAL, variable=self.line_width,
-            command=self.on_style_change, length=210, bg="lightblue", highlightthickness=0
+            command=self.on_line_style_change, length=210, bg="lightblue", highlightthickness=0
         ).pack()
 
     def setup_plot(self):
         self.fig = Figure(figsize=(8, 6), dpi=100)
         self.ax = self.fig.add_subplot(111)
 
-        # Embed canvas ke Tkinter terlebih dahulu
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.plot_frame)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-        # Toolbar navigasi
         self.toolbar = NavigationToolbar2Tk(self.canvas, self.plot_frame)
         self.toolbar.update()
 
-        # Plot awal setelah canvas & kontrol siap
         self.update_plot()
 
-    def on_style_change(self, value=None):
+    # Diganti namanya agar tidak bentrok dengan on_theme_style_change
+    def on_line_style_change(self, value=None):
+        self.current_data = None  # Kembali ke mode fungsi jika user mengubah parameter fungsi
         self.update_plot()
 
     def on_function_change(self, event=None):
+        self.current_data = None
         self.update_plot()
 
     def on_parameter_change(self, value=None):
         self.freq_value_label.config(text=f"Nilai: {self.frequency.get()}")
         self.amp_value_label.config(text=f"Nilai: {self.amplitude.get()}")
         self.phase_value_label.config(text=f"Nilai: {round(self.phase.get(), 2)}")
+        self.current_data = None
         self.update_plot()
 
     def update_plot(self):
+        if not hasattr(self, 'ax'):
+            return
+
+        start_time = time.time()
         self.ax.clear()
 
         x = np.linspace(0, 10, 100)
@@ -211,73 +240,67 @@ class DataVisualizer:
             y = amp * np.sin(freq * x + phase)
             title = f"y = {amp} × sin({freq}x + {round(phase, 2)})"
 
-        # Gunakan style sebagai format string (mendukung "-", "--", "o-", "s-", dll)
         self.ax.plot(x, y, style, color=color, linewidth=width)
         self.ax.set_title(title, fontsize=14)
         self.ax.set_xlabel("X", fontsize=12)
         self.ax.set_ylabel("Y", fontsize=12)
-        self.ax.grid(True, alpha=0.3)
+        self.ax.grid(self.show_grid.get() if hasattr(self, 'show_grid') else True, alpha=0.3)
 
         self.canvas.draw()
-        
-    def setup_data_controls(self):
-        # Separator
-        separator = tk.Frame(self.control_frame, height=2, bg="darkblue")
-        separator.pack(fill=tk.X, pady=20)
+        self.update_performance_info(start_time)
 
-        # Label untuk data section
+    def setup_data_controls(self):
+        separator = tk.Frame(self.control_frame, height=2, bg="darkblue")
+        separator.pack(fill=tk.X, pady=15)
+
         data_label = tk.Label(
-            self.control_frame, 
-            text="VISUALISASI DATA", 
-            font=("Arial", 14, "bold"),
+            self.control_frame,
+            text="VISUALISASI DATA",
+            font=("Arial", 13, "bold"),
             bg="lightblue"
         )
-        data_label.pack(pady=10)
+        data_label.pack(pady=5)
 
-        # Button untuk load data
         load_btn = tk.Button(
             self.control_frame,
             text="Load Data CSV",
-            font=("Arial", 11, "bold"),
+            font=("Arial", 10, "bold"),
             command=self.load_data,
             bg="orange",
             fg="white",
-            width=20
+            width=22
         )
-        load_btn.pack(pady=5)
+        load_btn.pack(pady=4)
 
-        # Button untuk generate sample data
         sample_btn = tk.Button(
             self.control_frame,
             text="Generate Sample Data",
-            font=("Arial", 11),
+            font=("Arial", 10),
             command=self.generate_sample_data,
             bg="green",
             fg="white",
-            width=20
+            width=22
         )
-        sample_btn.pack(pady=5)
+        sample_btn.pack(pady=4)
 
-        # Info label untuk status data
         self.data_info_label = tk.Label(
             self.control_frame,
             text="Belum ada data dimuat",
             font=("Arial", 9),
             bg="lightblue",
-            wraplength=200
+            wraplength=210
         )
-        self.data_info_label.pack(pady=10)
+        self.data_info_label.pack(pady=6)
 
-        # Variabel untuk menyimpan data
         self.current_data = None
-            # Pemilihan jenis plot untuk data
+
         plot_type_label = tk.Label(
-            self.control_frame, 
-            text="Jenis Plot:", 
-            font=("Arial", 12, "bold"),
+            self.control_frame,
+            text="Jenis Plot:",
+            font=("Arial", 10, "bold"),
             bg="lightblue"
         )
-        plot_type_label.pack(pady=(15, 5))
+        plot_type_label.pack(pady=(8, 2))
 
         self.plot_type = tk.StringVar(value="line")
         plot_type_combo = ttk.Combobox(
@@ -285,12 +308,11 @@ class DataVisualizer:
             textvariable=self.plot_type,
             values=["line", "scatter", "bar", "histogram", "box"],
             state="readonly",
-            width=18
+            width=22
         )
-        plot_type_combo.pack(pady=5)
+        plot_type_combo.pack(pady=4)
         plot_type_combo.bind("<<ComboboxSelected>>", self.on_plot_type_change)
-        
-                # Checkbox untuk multiple subplot
+
         self.use_subplot = tk.BooleanVar(value=False)
         subplot_check = tk.Checkbutton(
             self.control_frame,
@@ -300,36 +322,36 @@ class DataVisualizer:
             font=("Arial", 10),
             bg="lightblue"
         )
-        subplot_check.pack(pady=10)
-                # Real-time data simulation
+        subplot_check.pack(pady=6)
+
+        # Real-time data simulation
         realtime_label = tk.Label(
-            self.control_frame, 
-            text="Real-time Simulation:", 
-            font=("Arial", 12, "bold"),
+            self.control_frame,
+            text="Real-time Simulation:",
+            font=("Arial", 10, "bold"),
             bg="lightblue"
         )
-        realtime_label.pack(pady=(20, 5))
+        realtime_label.pack(pady=(10, 4))
 
         self.realtime_active = tk.BooleanVar(value=False)
         self.realtime_btn = tk.Button(
             self.control_frame,
             text="Start Real-time",
-            font=("Arial", 11),
+            font=("Arial", 10, "bold"),
             command=self.toggle_realtime,
             bg="red",
             fg="white",
-            width=20
+            width=22
         )
-        self.realtime_btn.pack(pady=5)
+        self.realtime_btn.pack(pady=4)
 
-        # Kecepatan update
         speed_label = tk.Label(
-            self.control_frame, 
-            text="Update Speed (ms):", 
-            font=("Arial", 10),
+            self.control_frame,
+            text="Update Speed (ms):",
+            font=("Arial", 9),
             bg="lightblue"
         )
-        speed_label.pack(pady=(10, 2))
+        speed_label.pack(pady=(6, 0))
 
         self.update_speed = tk.IntVar(value=500)
         speed_scale = tk.Scale(
@@ -339,31 +361,30 @@ class DataVisualizer:
             resolution=100,
             orient=tk.HORIZONTAL,
             variable=self.update_speed,
-            length=180,
-            bg="lightblue"
+            length=210,
+            bg="lightblue",
+            highlightthickness=0
         )
-        speed_scale.pack(pady=5)
+        speed_scale.pack(pady=2)
 
-        # Initialize real-time data
         self.realtime_data = []
         self.max_points = 50
 
     def toggle_realtime(self):
         if not self.realtime_active.get():
-            # Start real-time
             self.realtime_active.set(True)
             self.realtime_btn.config(text="Stop Real-time", bg="green")
+            self.update_status("Real-time simulation running...")
             self.start_realtime_thread()
         else:
-            # Stop real-time
             self.realtime_active.set(False)
             self.realtime_btn.config(text="Start Real-time", bg="red")
+            self.update_status("Real-time simulation stopped")
 
     def start_realtime_thread(self):
         def update_loop():
             while self.realtime_active.get():
-                # Generate new data point
-                timestamp = len(self.realtime_data)
+                timestamp = (self.realtime_data[-1]['timestamp'] + 1) if self.realtime_data else 0
                 value1 = 50 + 20 * np.sin(timestamp * 0.1) + np.random.normal(0, 5)
                 value2 = 30 + 15 * np.cos(timestamp * 0.15) + np.random.normal(0, 3)
                 value3 = 40 + 10 * np.sin(timestamp * 0.08) + np.random.normal(0, 4)
@@ -375,31 +396,24 @@ class DataVisualizer:
                     'sensor3': value3
                 })
 
-                # Keep only last max_points
                 if len(self.realtime_data) > self.max_points:
                     self.realtime_data.pop(0)
 
-                # Update plot in main thread
                 self.root.after(0, self.update_realtime_plot)
-
-                # Sleep based on update speed
                 time.sleep(self.update_speed.get() / 1000.0)
 
-        # Start thread
         thread = threading.Thread(target=update_loop, daemon=True)
         thread.start()
 
     def update_realtime_plot(self):
-        if not self.realtime_data:
+        if not self.realtime_data or not self.realtime_active.get():
             return
 
-        # Convert to arrays for plotting
         timestamps = [d['timestamp'] for d in self.realtime_data]
         sensor1 = [d['sensor1'] for d in self.realtime_data]
         sensor2 = [d['sensor2'] for d in self.realtime_data]
         sensor3 = [d['sensor3'] for d in self.realtime_data]
 
-        # Clear and plot
         if hasattr(self, 'ax'):
             self.ax.clear()
             self.ax.plot(timestamps, sensor1, 'b-', label='Sensor 1', linewidth=2)
@@ -409,24 +423,25 @@ class DataVisualizer:
             self.ax.set_title('Real-time Sensor Data')
             self.ax.set_xlabel('Time')
             self.ax.set_ylabel('Value')
-            self.ax.legend()
-            self.ax.grid(True, alpha=0.3)
+            self.ax.legend(loc='upper right')
+            self.ax.grid(self.show_grid.get(), alpha=0.3)
 
-            # Set axis limits for smooth scrolling effect
-            if len(timestamps) > 10:
-                self.ax.set_xlim(timestamps[-self.max_points], timestamps[-1])
+            if len(timestamps) > 1:
+                self.ax.set_xlim(timestamps[0], timestamps[-1])
 
             self.canvas.draw()
 
     def toggle_subplot(self):
         if self.current_data is not None:
-            self.setup_subplot() if self.use_subplot.get() else self.setup_single_plot()
+            if self.use_subplot.get():
+                self.setup_subplot()
+            else:
+                self.setup_single_plot()
         else:
             messagebox.showwarning("Peringatan", "Muat data terlebih dahulu!")
             self.use_subplot.set(False)
 
     def setup_single_plot(self):
-        # Reset ke single plot
         self.fig.clear()
         self.ax = self.fig.add_subplot(111)
         self.plot_data_advanced()
@@ -435,9 +450,7 @@ class DataVisualizer:
         if self.current_data is None:
             return
 
-        # Clear figure
         self.fig.clear()
-
         numeric_columns = self.current_data.select_dtypes(include=[np.number]).columns
         n_cols = len(numeric_columns)
 
@@ -447,48 +460,41 @@ class DataVisualizer:
             self.setup_single_plot()
             return
 
-        # Tentukan layout subplot
         if n_cols == 2:
             rows, cols = 1, 2
-        elif n_cols == 3:
-            rows, cols = 2, 2
-        elif n_cols == 4:
+        elif n_cols <= 4:
             rows, cols = 2, 2
         else:
             rows, cols = 2, 3
 
-        # Limit maksimal 6 subplot
         n_plots = min(n_cols, 6)
 
-        # Buat subplot
         for i in range(n_plots):
-            ax = self.fig.add_subplot(rows, cols, i+1)
+            ax = self.fig.add_subplot(rows, cols, i + 1)
             col = numeric_columns[i]
 
-            # Plot berbagai jenis untuk setiap subplot
-            if i % 4 == 0:  # Line plot
+            if i % 4 == 0:
                 ax.plot(self.current_data[col], color='blue', linewidth=1.5)
                 ax.set_title(f'Line: {col}')
-            elif i % 4 == 1:  # Histogram
+            elif i % 4 == 1:
                 ax.hist(self.current_data[col].dropna(), bins=20, alpha=0.7, color='green')
                 ax.set_title(f'Histogram: {col}')
-            elif i % 4 == 2:  # Box plot
+            elif i % 4 == 2:
                 ax.boxplot(self.current_data[col].dropna())
                 ax.set_title(f'Box: {col}')
-            else:  # Scatter dengan kolom pertama
-                if len(numeric_columns) > 1:
-                    ax.scatter(self.current_data[numeric_columns[0]], 
-                            self.current_data[col], alpha=0.6)
-                    ax.set_title(f'Scatter: {col}')
+            else:
+                ax.scatter(self.current_data[numeric_columns[0]], self.current_data[col], alpha=0.6)
+                ax.set_title(f'Scatter: {col}')
 
-            ax.grid(True, alpha=0.3)
+            ax.grid(self.show_grid.get(), alpha=0.3)
 
         self.fig.tight_layout()
         self.canvas.draw()
 
     def on_plot_type_change(self, event=None):
         if self.current_data is not None:
-            self.plot_data_advanced()
+            self.use_subplot.set(False)
+            self.setup_single_plot()
         else:
             messagebox.showwarning("Peringatan", "Muat data terlebih dahulu!")
 
@@ -496,40 +502,46 @@ class DataVisualizer:
         if self.current_data is None:
             return
 
-        # Clear plot
-        self.ax.clear()
+        start_time = time.time()
+        self.update_status("Plotting data...")
+
+        self.fig.clear()
+        self.ax = self.fig.add_subplot(111)
 
         numeric_columns = self.current_data.select_dtypes(include=[np.number]).columns
-        date_columns = self.current_data.select_dtypes(include=['datetime64']).columns
+        date_columns = self.current_data.select_dtypes(include=['datetime64', 'datetimetz']).columns
 
         plot_type = self.plot_type.get()
 
         if plot_type == "line":
-            # Line plot
             if len(date_columns) > 0 and len(numeric_columns) > 0:
                 date_col = date_columns[0]
-                colors = ['blue', 'red', 'green', 'orange', 'purple']
-                for i, col in enumerate(numeric_columns[:3]):
+                colors = self.get_colors(min(len(numeric_columns), 5))
+                for i, col in enumerate(numeric_columns[:5]):
                     self.ax.plot(
-                        self.current_data[date_col], 
-                        self.current_data[col], 
-                        color=colors[i % len(colors)],
+                        self.current_data[date_col],
+                        self.current_data[col],
+                        color=colors[i],
                         label=col,
                         linewidth=2
                     )
                 self.ax.set_xlabel('Tanggal')
+                self.ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
+                self.ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2))
+                plt.setp(self.ax.xaxis.get_majorticklabels(), rotation=45)
                 self.ax.legend()
             elif len(numeric_columns) >= 1:
-                col = numeric_columns[0]
-                self.ax.plot(self.current_data[col], linewidth=2)
+                colors = self.get_colors(min(len(numeric_columns), 3))
+                for i, col in enumerate(numeric_columns[:3]):
+                    self.ax.plot(self.current_data[col], color=colors[i], label=col, linewidth=2)
                 self.ax.set_xlabel('Index')
-                self.ax.set_ylabel(col)
+                self.ax.legend()
 
         elif plot_type == "scatter":
             if len(numeric_columns) >= 2:
                 x_col, y_col = numeric_columns[0], numeric_columns[1]
                 self.ax.scatter(
-                    self.current_data[x_col], 
+                    self.current_data[x_col],
                     self.current_data[y_col],
                     alpha=0.6,
                     s=50,
@@ -537,6 +549,8 @@ class DataVisualizer:
                 )
                 self.ax.set_xlabel(x_col)
                 self.ax.set_ylabel(y_col)
+            else:
+                messagebox.showinfo("Info", "Scatter plot memerlukan minimal 2 kolom numerik.")
 
         elif plot_type == "bar":
             if len(numeric_columns) >= 1:
@@ -550,9 +564,9 @@ class DataVisualizer:
             if len(numeric_columns) >= 1:
                 col = numeric_columns[0]
                 self.ax.hist(
-                    self.current_data[col].dropna(), 
-                    bins=30, 
-                    alpha=0.7, 
+                    self.current_data[col].dropna(),
+                    bins=30,
+                    alpha=0.7,
                     color='lightgreen',
                     edgecolor='black'
                 )
@@ -563,16 +577,19 @@ class DataVisualizer:
             if len(numeric_columns) >= 1:
                 data_to_plot = [self.current_data[col].dropna() for col in numeric_columns[:5]]
                 labels = numeric_columns[:5].tolist()
-                self.ax.boxplot(data_to_plot, labels=labels)
+                self.ax.boxplot(data_to_plot, tick_labels=labels)
                 self.ax.set_ylabel('Nilai')
                 plt.setp(self.ax.xaxis.get_majorticklabels(), rotation=45)
 
         self.ax.set_title(f'{plot_type.title()} Plot')
-        self.ax.grid(True, alpha=0.3)
+        self.ax.grid(self.show_grid.get(), alpha=0.3)
         self.fig.tight_layout()
         self.canvas.draw()
+        self.update_performance_info(start_time)
+        self.update_status("Plot ready")
 
     def load_data(self):
+        self.update_status("Loading data...")
         file_path = filedialog.askopenfilename(
             title="Pilih file CSV",
             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
@@ -580,37 +597,40 @@ class DataVisualizer:
 
         if file_path:
             try:
-                # Baca CSV
                 self.current_data = pd.read_csv(file_path)
 
-                # Update info label
-                rows, cols = self.current_data.shape
-                self.data_info_label.config(
-                    text=f"Data dimuat:\n{rows} baris, {cols} kolom\nFile: {file_path.split('/')[-1]}"
-                )
+                # Otomatis konversi kolom yang bernama date/tanggal ke datetime jika memungkinkan
+                for col in self.current_data.columns:
+                    if 'date' in col.lower() or 'tanggal' in col.lower():
+                        try:
+                            self.current_data[col] = pd.to_datetime(self.current_data[col])
+                        except Exception:
+                            pass
 
-                # Plot data
+                rows, cols = self.current_data.shape
+                filename = file_path.replace("\\", "/").split("/")[-1]
+                self.data_info_label.config(
+                    text=f"Data dimuat:\n{rows} baris, {cols} kolom\nFile: {filename}"
+                )
+                self.update_status(f"Data loaded: {rows} rows")
                 self.plot_data()
 
             except Exception as e:
                 messagebox.showerror("Error", f"Gagal membaca file:\n{str(e)}")
+                self.update_status("Load data failed")
 
     def generate_sample_data(self):
-        # Generate data sample yang menarik
         dates = pd.date_range(start='2023-01-01', end='2023-12-31', freq='D')
 
-        # Simulasi data penjualan dengan tren dan noise
         trend = np.linspace(100, 200, len(dates))
         seasonal = 30 * np.sin(2 * np.pi * np.arange(len(dates)) / 365.25)
         noise = np.random.normal(0, 15, len(dates))
         sales = trend + seasonal + noise
 
-        # Simulasi data temperature
         temp_base = 25 + 10 * np.sin(2 * np.pi * np.arange(len(dates)) / 365.25)
         temp_noise = np.random.normal(0, 5, len(dates))
         temperature = temp_base + temp_noise
 
-        # Buat DataFrame
         self.current_data = pd.DataFrame({
             'Date': dates,
             'Sales': sales,
@@ -619,80 +639,351 @@ class DataVisualizer:
             'Category_B': sales * 0.4 + np.random.normal(0, 8, len(dates))
         })
 
-        # Update info label
         rows, cols = self.current_data.shape
         self.data_info_label.config(
             text=f"Sample data dibuat:\n{rows} baris, {cols} kolom\nData penjualan tahunan"
         )
-
-        # Plot data
         self.plot_data()
 
     def plot_data(self):
-        self.plot_data_advanced()  # Gunakan metode yang sama untuk plot data
+        # Memanggil plot_data_advanced tanpa kode duplikat yang menimpa hasil
+        if self.use_subplot.get():
+            self.setup_subplot()
+        else:
+            self.plot_data_advanced()
+
+    def setup_export_controls(self):
+        export_separator = tk.Frame(self.control_frame, height=2, bg="darkblue")
+        export_separator.pack(fill=tk.X, pady=15)
+
+        export_label = tk.Label(
+            self.control_frame,
+            text="EXPORT & SAVE",
+            font=("Arial", 13, "bold"),
+            bg="lightblue"
+        )
+        export_label.pack(pady=5)
+
+        save_btn = tk.Button(
+            self.control_frame,
+            text="Save Plot",
+            font=("Arial", 10, "bold"),
+            command=self.save_plot,
+            bg="purple",
+            fg="white",
+            width=22
+        )
+        save_btn.pack(pady=4)
+
+        # Dipindahkan dari save_plot() ke sini agar langsung tampil saat aplikasi dibuka
+        export_data_btn = tk.Button(
+            self.control_frame,
+            text="Export Data CSV",
+            font=("Arial", 10),
+            command=self.export_data_csv,
+            bg="brown",
+            fg="white",
+            width=22
+        )
+        export_data_btn.pack(pady=4)
+
+        format_label = tk.Label(
+            self.control_frame,
+            text="Format:",
+            font=("Arial", 10),
+            bg="lightblue"
+        )
+        format_label.pack(pady=(8, 2))
+
+        self.export_format = tk.StringVar(value="png")
+        format_combo = ttk.Combobox(
+            self.control_frame,
+            textvariable=self.export_format,
+            values=["png", "jpg", "pdf", "svg", "eps"],
+            state="readonly",
+            width=22
+        )
+        format_combo.pack(pady=4)
+
+        dpi_label = tk.Label(
+            self.control_frame,
+            text="Resolusi (DPI):",
+            font=("Arial", 10),
+            bg="lightblue"
+        )
+        dpi_label.pack(pady=(8, 2))
+
+        self.dpi_setting = tk.IntVar(value=300)
+        dpi_scale = tk.Scale(
+            self.control_frame,
+            from_=100,
+            to=600,
+            resolution=50,
+            orient=tk.HORIZONTAL,
+            variable=self.dpi_setting,
+            length=210,
+            bg="lightblue",
+            highlightthickness=0
+        )
+        dpi_scale.pack(pady=4)
+
+    def save_plot(self):
+        format_ext = self.export_format.get()
+        dpi = self.dpi_setting.get()
+
+        file_path = filedialog.asksaveasfilename(
+            title="Simpan Plot",
+            defaultextension=f".{format_ext}",
+            filetypes=[
+                (f"{format_ext.upper()} files", f"*.{format_ext}"),
+                ("All files", "*.*")
+            ]
+        )
+
+        if file_path:
+            try:
+                self.fig.savefig(
+                    file_path,
+                    dpi=dpi,
+                    bbox_inches='tight',
+                    facecolor=self.fig.get_facecolor(),
+                    edgecolor='none'
+                )
+                messagebox.showinfo(
+                    "Berhasil",
+                    f"Plot berhasil disimpan ke:\n{file_path}\nResolusi: {dpi} DPI"
+                )
+            except Exception as e:
+                messagebox.showerror("Error", f"Gagal menyimpan plot:\n{str(e)}")
+
+    def export_data_csv(self):
         if self.current_data is None:
+            messagebox.showwarning("Peringatan", "Tidak ada data untuk diekspor!")
             return
 
-        # Clear plot
-        self.ax.clear()
+        file_path = filedialog.asksaveasfilename(
+            title="Export Data ke CSV",
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
+        )
 
-        # Deteksi jenis data dan plot accordingly
-        numeric_columns = self.current_data.select_dtypes(include=[np.number]).columns
-        date_columns = self.current_data.select_dtypes(include=['datetime64']).columns
-
-        if len(date_columns) > 0 and len(numeric_columns) > 0:
-            # Time series plot
-            date_col = date_columns[0]
-
-            # Plot multiple numeric columns
-            colors = ['blue', 'red', 'green', 'orange', 'purple']
-            for i, col in enumerate(numeric_columns[:5]):  # Limit to 5 columns
-                self.ax.plot(
-                    self.current_data[date_col], 
-                    self.current_data[col], 
-                    color=colors[i % len(colors)],
-                    label=col,
-                    linewidth=2,
-                    marker='o' if len(self.current_data) < 50 else None,
-                    markersize=3
+        if file_path:
+            try:
+                self.current_data.to_csv(file_path, index=False)
+                messagebox.showinfo(
+                    "Berhasil",
+                    f"Data berhasil diekspor ke:\n{file_path}"
                 )
+            except Exception as e:
+                messagebox.showerror("Error", f"Gagal mengekspor data:\n{str(e)}")
 
-            self.ax.set_xlabel('Tanggal')
-            self.ax.set_ylabel('Nilai')
-            self.ax.set_title('Time Series Data')
-            self.ax.legend()
+    def setup_interactive_features(self):
+        sep = tk.Frame(self.control_frame, height=2, bg="darkblue")
+        sep.pack(fill=tk.X, pady=15)
 
-            # Format tanggal pada x-axis
-            self.ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
-            self.ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2))
-            plt.setp(self.ax.xaxis.get_majorticklabels(), rotation=45)
+        self.annotations = []
+        self.interactive_mode = tk.BooleanVar(value=False)
 
-        elif len(numeric_columns) >= 2:
-            # Scatter plot untuk 2 kolom numerik pertama
-            x_col, y_col = numeric_columns[0], numeric_columns[1]
-            self.ax.scatter(
-                self.current_data[x_col], 
-                self.current_data[y_col],
-                alpha=0.6,
-                s=50
-            )
-            self.ax.set_xlabel(x_col)
-            self.ax.set_ylabel(y_col)
-            self.ax.set_title(f'Scatter Plot: {x_col} vs {y_col}')
+        interactive_check = tk.Checkbutton(
+            self.control_frame,
+            text="Mode Interaktif (Click to Annotate)",
+            variable=self.interactive_mode,
+            command=self.toggle_interactive,
+            font=("Arial", 10),
+            bg="lightblue",
+            wraplength=210
+        )
+        interactive_check.pack(pady=6)
 
+        clear_btn = tk.Button(
+            self.control_frame,
+            text="Clear Annotations",
+            font=("Arial", 10),
+            command=self.clear_annotations,
+            bg="gray",
+            fg="white",
+            width=22
+        )
+        clear_btn.pack(pady=4)
+
+    def toggle_interactive(self):
+        if self.interactive_mode.get():
+            self.click_cid = self.canvas.mpl_connect('button_press_event', self.on_plot_click)
         else:
-            # Bar plot untuk data kategorikal
-            if len(numeric_columns) > 0:
-                col = numeric_columns[0]
-                data_sample = self.current_data[col].head(20)  # Limit to first 20 rows
-                self.ax.bar(range(len(data_sample)), data_sample)
-                self.ax.set_xlabel('Index')
-                self.ax.set_ylabel(col)
-                self.ax.set_title(f'Bar Plot: {col}')
+            if hasattr(self, 'click_cid'):
+                self.canvas.mpl_disconnect(self.click_cid)
 
-        self.ax.grid(True, alpha=0.3)
-        self.fig.tight_layout()
+    def on_plot_click(self, event):
+        if not self.interactive_mode.get() or event.inaxes not in self.fig.axes:
+            return
+
+        x, y = event.xdata, event.ydata
+        if x is None or y is None:
+            return
+
+        annotation_text = f'({x:.2f}, {y:.2f})'
+        annotation = event.inaxes.annotate(
+            annotation_text,
+            xy=(x, y),
+            xytext=(10, 10),
+            textcoords='offset points',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.8),
+            arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0')
+        )
+
+        self.annotations.append(annotation)
         self.canvas.draw()
+
+    def clear_annotations(self):
+        for ax in self.fig.axes:
+            for ann in list(ax.texts):
+                try:
+                    ann.remove()
+                except Exception:
+                    ann.set_visible(False)
+
+        for annotation in self.annotations:
+            try:
+                annotation.remove()
+            except Exception:
+                annotation.set_visible(False)
+
+        self.annotations = []
+        if hasattr(self, "canvas"):
+            self.canvas.draw()
+
+    def setup_theme_controls(self):
+        sep = tk.Frame(self.control_frame, height=2, bg="darkblue")
+        sep.pack(fill=tk.X, pady=15)
+
+        theme_label = tk.Label(
+            self.control_frame,
+            text="TEMA & STYLE",
+            font=("Arial", 13, "bold"),
+            bg="lightblue"
+        )
+        theme_label.pack(pady=5)
+
+        style_label = tk.Label(
+            self.control_frame,
+            text="Plot Style:",
+            font=("Arial", 10),
+            bg="lightblue"
+        )
+        style_label.pack(pady=(5, 2))
+
+        self.plot_style = tk.StringVar(value="default")
+        style_combo = ttk.Combobox(
+            self.control_frame,
+            textvariable=self.plot_style,
+            values=["default", "ggplot", "seaborn-v0_8", "classic", "dark_background"],
+            state="readonly",
+            width=22
+        )
+        style_combo.pack(pady=4)
+        style_combo.bind("<<ComboboxSelected>>", self.on_theme_style_change)
+
+        color_scheme_label = tk.Label(
+            self.control_frame,
+            text="Color Scheme:",
+            font=("Arial", 10),
+            bg="lightblue"
+        )
+        color_scheme_label.pack(pady=(8, 2))
+
+        self.color_scheme = tk.StringVar(value="default")
+        color_combo = ttk.Combobox(
+            self.control_frame,
+            textvariable=self.color_scheme,
+            values=["default", "viridis", "plasma", "inferno", "cool", "coolwarm"],
+            state="readonly",
+            width=22
+        )
+        color_combo.pack(pady=4)
+        color_combo.bind("<<ComboboxSelected>>", self.on_color_scheme_change)
+
+        self.show_grid = tk.BooleanVar(value=True)
+        grid_check = tk.Checkbutton(
+            self.control_frame,
+            text="Show Grid",
+            variable=self.show_grid,
+            command=self.update_grid,
+            font=("Arial", 10),
+            bg="lightblue"
+        )
+        grid_check.pack(pady=(6, 15))
+
+    # Diganti namanya agar tidak menimpa on_line_style_change
+    def on_theme_style_change(self, event=None):
+        style = self.plot_style.get()
+        try:
+            plt.style.use(style)
+            # Recreate figure agar tema baru diterapkan dengan benar pada Figure object
+            self.fig.clear()
+            self.ax = self.fig.add_subplot(111)
+            if hasattr(self, 'current_data') and self.current_data is not None:
+                self.plot_data()
+            else:
+                self.update_plot()
+        except Exception:
+            messagebox.showerror("Error", f"Style '{style}' tidak tersedia")
+            self.plot_style.set("default")
+            plt.style.use("default")
+
+    def on_color_scheme_change(self, event=None):
+        if hasattr(self, 'current_data') and self.current_data is not None:
+            self.plot_data()
+        else:
+            self.update_plot()
+
+    def update_grid(self):
+        if hasattr(self, 'fig'):
+            for ax in self.fig.axes:
+                ax.grid(self.show_grid.get(), alpha=0.3)
+            self.canvas.draw()
+
+    def get_colors(self, n_colors):
+        scheme = self.color_scheme.get()
+        if scheme == "default":
+            return ['blue', 'red', 'green', 'orange', 'purple', 'brown'][:n_colors]
+        else:
+            try:
+                cmap = plt.get_cmap(scheme)
+                return [cmap(i / max(1, n_colors - 1)) for i in range(n_colors)]
+            except Exception:
+                return ['blue', 'red', 'green', 'orange', 'purple', 'brown'][:n_colors]
+
+    def setup_status_bar(self):
+        self.status_bar = tk.Frame(self.root, bg="gray", height=30)
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_bar.pack_propagate(False)
+
+        self.status_label = tk.Label(
+            self.status_bar,
+            text="Ready",
+            bg="gray",
+            fg="white",
+            font=("Arial", 10)
+        )
+        self.status_label.pack(side=tk.LEFT, padx=10, pady=5)
+
+        self.perf_label = tk.Label(
+            self.status_bar,
+            text="",
+            bg="gray",
+            fg="white",
+            font=("Arial", 10)
+        )
+        self.perf_label.pack(side=tk.RIGHT, padx=10, pady=5)
+
+    def update_status(self, message):
+        self.status_label.config(text=message)
+        self.root.update_idletasks()
+
+    def update_performance_info(self, start_time):
+        end_time = time.time()
+        duration = (end_time - start_time) * 1000
+        self.perf_label.config(text=f"Render time: {duration:.1f}ms")
 
 
 if __name__ == "__main__":
